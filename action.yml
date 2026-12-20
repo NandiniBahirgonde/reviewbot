@@ -1,0 +1,62 @@
+name: "ReviewBot: AI code review"
+description: "Reviews pull requests with Claude and leaves inline comments on real bugs and security issues."
+branding:
+  icon: eye
+  color: purple
+inputs:
+  anthropic-api-key:
+    description: "Anthropic API key. Without it (e.g. PRs from forks) the offline rule-based reviewer runs instead."
+    required: false
+    default: ""
+  github-token:
+    description: "Token used to read the PR and post the review."
+    required: false
+    default: ${{ github.token }}
+  model:
+    description: "Claude model."
+    required: false
+    default: "claude-opus-5-5"
+  effort:
+    description: "low | medium | high | xhigh | max"
+    required: false
+    default: "high"
+  min-confidence:
+    description: "Drop findings the model is less sure about than this (0-1)."
+    required: false
+    default: "0.6"
+  fail-on:
+    description: "Fail the check if a finding at or above this severity exists (critical | high | medium | low). Empty: never fail."
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: Install ReviewBot
+      shell: bash
+      run: pip install --quiet "$ACTION_PATH"
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+    - name: Review pull request
+      shell: bash
+      # Inputs are passed through env vars, never interpolated into the script, to avoid script injection.
+      env:
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        PR_REF: ${{ github.repository }}#${{ github.event.pull_request.number }}
+        MODEL: ${{ inputs.model }}
+        EFFORT: ${{ inputs.effort }}
+        MIN_CONFIDENCE: ${{ inputs.min-confidence }}
+        FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        provider=claude
+        if [ -z "$ANTHROPIC_API_KEY" ]; then
+          echo "::notice::No Anthropic API key available; running the offline rule-based reviewer."
+          provider=rules
+        fi
+        args=(review --pr "$PR_REF" --provider "$provider" --model "$MODEL" --effort "$EFFORT"
+              --min-confidence "$MIN_CONFIDENCE" --repo-root "$GITHUB_WORKSPACE" --post)
+        if [ -n "$FAIL_ON" ]; then args+=(--fail-on "$FAIL_ON"); fi
+        reviewbot "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
